@@ -1,12 +1,9 @@
 name: Create Release
 
 on:
-  workflow_dispatch:
-    inputs:
-      manual_notes:
-        description: 'Additional notes to display above the Changes section (optional)'
-        required: false
-        default: ''
+  workflow_run:
+    workflows: ["Build HA Addon"]
+    types: [completed]
 
 permissions:
   contents: write
@@ -14,6 +11,7 @@ permissions:
 jobs:
   release:
     name: Create Release
+    if: ${{ github.event.workflow_run.conclusion == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -68,13 +66,8 @@ jobs:
           # Extract supported architectures from config.yaml
           ARCHS=$(awk '/^arch:/{f=1;next} f && /^[^ ]/{exit} f && /^ *- /{gsub(/^ *- /,""); printf "%s`%s`", sep, $0; sep=", "}' open3e/config.yaml)
 
-          MANUAL_NOTES="${{ inputs.manual_notes }}"
-
           # Write notes to a file to avoid shell special-char interpretation
           printf '## Open3e Add-On v%s\n\n' "$VERSION" > "$NOTES_FILE"
-          if [ -n "$MANUAL_NOTES" ]; then
-            printf '%s\n\n' "$MANUAL_NOTES" >> "$NOTES_FILE"
-          fi
           printf '### Changes\n\n' >> "$NOTES_FILE"
           if [ -z "$PR_LIST" ]; then
             printf '- Minor updates and improvements\n' >> "$NOTES_FILE"

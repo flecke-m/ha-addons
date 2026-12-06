@@ -3,10 +3,8 @@
 # Name of the workflow
 name: Build HA Addon
 
-# Triggers the workflow on a published release or manual dispatch
+# Triggers the workflow on manual dispatch
 on:
-  release:
-    types: [published]
   workflow_dispatch:
     inputs:
       tag:

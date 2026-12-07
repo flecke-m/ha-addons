@@ -48,6 +48,8 @@ jobs:
       build: ${{ steps.tag.outputs.build }}
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.repository.default_branch }}
 
       - name: Resolve tag
         id: tag
@@ -64,6 +66,9 @@ jobs:
           fi
           if [ -z "$RAW" ]; then
             echo "::error::No open3e tag provided"; exit 1
+          fi
+          if [[ ! "$RAW" =~ ^v?[0-9]+(\.[0-9]+){2}([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid open3e version tag: ${RAW}"; exit 1
           fi
 
           # Resolve the exact upstream tag (accepts "0.8.1" or "v0.8.1")
@@ -85,6 +90,13 @@ jobs:
           if [ "$EVENT_NAME" != "workflow_dispatch" ] && [ "$VERSION" = "$CURRENT" ]; then
             echo "Add-on already at ${CURRENT}; nothing to build."
             BUILD=false
+          fi
+          if [ "$EVENT_NAME" != "workflow_dispatch" ] && [ "$BUILD" = true ]; then
+            OPEN_PRS=$(gh pr list --state open --head "automation/open3e-${VERSION}" --json number --jq 'length')
+            if [ "$OPEN_PRS" -gt 0 ]; then
+              echo "A version update PR for ${VERSION} is already open."
+              BUILD=false
+            fi
           fi
 
           echo "Upstream tag: ${UPSTREAM_TAG}, add-on version: ${VERSION}, build: ${BUILD}"
@@ -118,6 +130,8 @@ jobs:
       matrix: ${{ fromJSON(needs.init.outputs.matrix) }}
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.repository.default_branch }}
 
       - name: Build image
         uses: home-assistant/builder/actions/build-image@2026.03.2
@@ -159,25 +173,32 @@ jobs:
             latest
 
   bump-version:
-    name: Bump add-on version
+    name: Propose add-on version
     needs: [init, manifest]
     if: needs.init.outputs.build == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      pull-requests: write
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.repository.default_branch }}
 
-      - name: Update config.yaml and push
+      - name: Update config.yaml
         env:
           VERSION: ${{ needs.init.outputs.tag }}
         run: |
           set -euo pipefail
           sed -i -E "s/^version:.*/version: ${VERSION}/" "$ADDON_CONFIG"
-          if git diff --quiet; then
-            echo "config.yaml already at ${VERSION}"; exit 0
-          fi
-          git config user.name "github-actions[bot]"
-          git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
-          git commit -am "Bump open3e add-on to ${VERSION}"
-          git push
+
+      - name: Create version update pull request
+        uses: peter-evans/create-pull-request@v7
+        with:
+          branch: automation/open3e-${{ needs.init.outputs.tag }}
+          base: ${{ github.event.repository.default_branch }}
+          commit-message: "Bump open3e add-on to ${{ needs.init.outputs.tag }}"
+          title: "Bump open3e add-on to ${{ needs.init.outputs.tag }}"
+          body: |
+            The images for open3e `${{ needs.init.outputs.upstream_tag }}` have been built.
+            Merge this pull request to make version `${{ needs.init.outputs.tag }}` available in Home Assistant and create the add-on release.

@@ -1,19 +1,22 @@
 name: Create Release
 
 on:
-  workflow_dispatch:
-    inputs:
-      manual_notes:
-        description: 'Additional notes to display above the Changes section (optional)'
-        required: false
-        default: ''
+  pull_request:
+    types: [closed]
+    branches: [main]
 
 permissions:
   contents: write
+  pull-requests: read
 
 jobs:
   release:
     name: Create Release
+    if: >-
+      github.event.pull_request.merged &&
+      github.event.pull_request.user.login == 'github-actions[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      startsWith(github.event.pull_request.head.ref, 'automation/open3e-')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -22,8 +25,15 @@ jobs:
 
       - name: Read version from config.yaml
         id: version
+        env:
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
         run: |
+          set -euo pipefail
           VERSION=$(grep '^version:' open3e/config.yaml | awk '{print $2}')
+          if [ "$HEAD_REF" != "automation/open3e-${VERSION}" ]; then
+            echo "::error::Version does not match the merged version update branch"
+            exit 1
+          fi
           echo "version=${VERSION}" >> $GITHUB_OUTPUT
 
       - name: Check if tag already exists
@@ -68,13 +78,8 @@ jobs:
           # Extract supported architectures from config.yaml
           ARCHS=$(awk '/^arch:/{f=1;next} f && /^[^ ]/{exit} f && /^ *- /{gsub(/^ *- /,""); printf "%s`%s`", sep, $0; sep=", "}' open3e/config.yaml)
 
-          MANUAL_NOTES="${{ inputs.manual_notes }}"
-
           # Write notes to a file to avoid shell special-char interpretation
           printf '## Open3e Add-On v%s\n\n' "$VERSION" > "$NOTES_FILE"
-          if [ -n "$MANUAL_NOTES" ]; then
-            printf '%s\n\n' "$MANUAL_NOTES" >> "$NOTES_FILE"
-          fi
           printf '### Changes\n\n' >> "$NOTES_FILE"
           if [ -z "$PR_LIST" ]; then
             printf '- Minor updates and improvements\n' >> "$NOTES_FILE"

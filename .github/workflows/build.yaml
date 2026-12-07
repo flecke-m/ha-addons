@@ -3,13 +3,26 @@
 # Name of the workflow
 name: Build HA Addon
 
-# Triggers the workflow on manual dispatch
+# Triggers:
+# - schedule: polls open3e/open3e for a new release (GitHub cannot trigger
+#   workflows from release events in repositories you don't own)
+# - repository_dispatch: optional push-style trigger (type "open3e-release",
+#   client_payload.tag = "v0.8.1")
+# - workflow_dispatch: manual build/rebuild of a given open3e tag
 on:
+  schedule:
+    - cron: '17 * * * *'
+  repository_dispatch:
+    types: [open3e-release]
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Tag to build'
+        description: 'open3e release tag to build (e.g. v0.8.1)'
         required: true
+
+concurrency:
+  group: build-ha-addon
+  cancel-in-progress: false
 
 # Migration to new Home Assistant Actions build process
 
@@ -17,6 +30,8 @@ env:
   ARCHITECTURES: '["amd64", "aarch64"]'
   IMAGE_NAME: ha-addon-open3e
   REGISTRY_PREFIX: docker.io/fleckem
+  UPSTREAM_REPO: open3e/open3e
+  ADDON_CONFIG: open3e/config.yaml
 
 permissions:
   contents: read
@@ -29,17 +44,59 @@ jobs:
     outputs:
       matrix: ${{ steps.matrix.outputs.matrix }}
       tag: ${{ steps.tag.outputs.tag }}
+      upstream_tag: ${{ steps.tag.outputs.upstream_tag }}
+      build: ${{ steps.tag.outputs.build }}
     steps:
       - uses: actions/checkout@v6
 
       - name: Resolve tag
         id: tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag || github.event.client_payload.tag }}
         run: |
-          TAG="${{ inputs.tag || github.event.release.tag_name }}"
-          echo "tag=${TAG}" >> $GITHUB_OUTPUT
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "schedule" ]; then
+            RAW=$(gh api "repos/${UPSTREAM_REPO}/releases/latest" --jq .tag_name)
+          else
+            RAW="$INPUT_TAG"
+          fi
+          if [ -z "$RAW" ]; then
+            echo "::error::No open3e tag provided"; exit 1
+          fi
+
+          # Resolve the exact upstream tag (accepts "0.8.1" or "v0.8.1")
+          UPSTREAM_TAG=""
+          for CANDIDATE in "$RAW" "v${RAW#v}" "${RAW#v}"; do
+            if gh api "repos/${UPSTREAM_REPO}/git/ref/tags/${CANDIDATE}" >/dev/null 2>&1; then
+              UPSTREAM_TAG="$CANDIDATE"; break
+            fi
+          done
+          if [ -z "$UPSTREAM_TAG" ]; then
+            echo "::error::Tag '${RAW}' not found in ${UPSTREAM_REPO}"; exit 1
+          fi
+
+          # Add-on version/image tag has no leading "v" (matches config.yaml)
+          VERSION="${UPSTREAM_TAG#v}"
+          CURRENT=$(grep '^version:' "$ADDON_CONFIG" | awk '{print $2}')
+
+          BUILD=true
+          if [ "$EVENT_NAME" != "workflow_dispatch" ] && [ "$VERSION" = "$CURRENT" ]; then
+            echo "Add-on already at ${CURRENT}; nothing to build."
+            BUILD=false
+          fi
+
+          echo "Upstream tag: ${UPSTREAM_TAG}, add-on version: ${VERSION}, build: ${BUILD}"
+          {
+            echo "tag=${VERSION}"
+            echo "upstream_tag=${UPSTREAM_TAG}"
+            echo "build=${BUILD}"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Get build matrix
         id: matrix
+        if: steps.tag.outputs.build == 'true'
         uses: home-assistant/builder/actions/prepare-multi-arch-matrix@2026.03.2
         with:
           architectures: ${{ env.ARCHITECTURES }}
@@ -50,6 +107,7 @@ jobs:
   build:
     name: Build ${{ matrix.arch }} image
     needs: init
+    if: needs.init.outputs.build == 'true'
     runs-on: ${{ matrix.os }}
     permissions:
       contents: read
@@ -70,6 +128,8 @@ jobs:
           container-registry-password: ${{ secrets.DOCKERHUB_TOKEN }}
           context: "./open3e"
           image: ${{ matrix.image }}
+          build-args: |
+            OPEN3E_VERSION=${{ needs.init.outputs.upstream_tag }}
           image-tags: |
             ${{ needs.init.outputs.tag }}
             latest
@@ -79,6 +139,7 @@ jobs:
   manifest:
     name: Publish multi-arch manifest
     needs: [init, build]
+    if: needs.init.outputs.build == 'true'
     runs-on: ubuntu-latest
     permissions:
       id-token: write
@@ -97,3 +158,26 @@ jobs:
             ${{ needs.init.outputs.tag }}
             latest
 
+  bump-version:
+    name: Bump add-on version
+    needs: [init, manifest]
+    if: needs.init.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Update config.yaml and push
+        env:
+          VERSION: ${{ needs.init.outputs.tag }}
+        run: |
+          set -euo pipefail
+          sed -i -E "s/^version:.*/version: ${VERSION}/" "$ADDON_CONFIG"
+          if git diff --quiet; then
+            echo "config.yaml already at ${VERSION}"; exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
+          git commit -am "Bump open3e add-on to ${VERSION}"
+          git push

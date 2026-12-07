@@ -6,7 +6,10 @@ RUN apk update && apk add --no-cache git iproute2
 RUN mkdir -p /data
 WORKDIR /data
 
-RUN pip install git+https://github.com/open3e/open3e.git
+# Open3e release tag (e.g. v0.8.1), passed in by the build workflow.
+# Falls back to the default branch when empty.
+ARG OPEN3E_VERSION=""
+RUN pip install "git+https://github.com/open3e/open3e.git${OPEN3E_VERSION:+@${OPEN3E_VERSION}}"
 
 COPY rootfs /
 RUN chmod a+x /run.sh

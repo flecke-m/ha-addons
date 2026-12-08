@@ -11,7 +11,7 @@ name: Build HA Addon
 # - workflow_dispatch: manual build/rebuild of a given open3e tag
 on:
   schedule:
-    - cron: '35 * * * *'
+  - cron: '35 */6 * * *'
   repository_dispatch:
     types: [open3e-release]
   workflow_dispatch:

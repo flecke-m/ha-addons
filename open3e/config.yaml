@@ -1,5 +1,5 @@
 ---
-version: 0.8.2
+version: 0.9.0
 slug: open3e
 name: Open3e
 description: Connect to E3 Controls through CAN
